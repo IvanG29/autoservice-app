@@ -3,6 +3,8 @@
 import { useState } from "react";
 import { createAppointmentAction, openWorkOrderAction } from "@/app/actions";
 
+type ViewMode = "day" | "week" | "month";
+
 type AppointmentItem = {
     id: string;
     status: string;
@@ -62,9 +64,29 @@ const statusLabels: Record<string, { label: string; badge: string }> = {
     },
 };
 
+const HOURS = Array.from({ length: 14 }, (_, i) => i + 8); // 08:00 - 21:00
+const WEEK_DAYS = ["ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "ВС"];
+
+function isSameDay(a: Date, b: Date) {
+    return (
+        a.getFullYear() === b.getFullYear() &&
+        a.getMonth() === b.getMonth() &&
+        a.getDate() === b.getDate()
+    );
+}
+
+function getMonday(date: Date) {
+    const d = new Date(date);
+    const day = d.getDay();
+    const diff = d.getDate() - day + (day === 0 ? -6 : 1);
+    d.setDate(diff);
+    d.setHours(0, 0, 0, 0);
+    return d;
+}
+
 export function AppointmentsCalendar({ appointments, bays, technicians, services }: Props) {
-    const [currentDate, setCurrentDate] = useState(() => new Date());
-    const [selectedDay, setSelectedDay] = useState<number>(() => new Date().getDate());
+    const [viewMode, setViewMode] = useState<ViewMode>("month");
+    const [selectedDate, setSelectedDate] = useState<Date>(() => new Date());
     const [selectedApptId, setSelectedApptId] = useState<string | null>(
         appointments[0]?.id ?? null
     );
@@ -72,26 +94,49 @@ export function AppointmentsCalendar({ appointments, bays, technicians, services
     const [bayFilter, setBayFilter] = useState<string>("ALL");
     const [isModalOpen, setIsModalOpen] = useState(false);
 
-    const year = currentDate.getFullYear();
-    const month = currentDate.getMonth();
+    const year = selectedDate.getFullYear();
+    const month = selectedDate.getMonth();
 
-    const monthName = currentDate.toLocaleDateString("ru-RU", {
-        month: "long",
-        year: "numeric",
-    });
+    // Навигация вперед / назад в зависимости от выбранного режима
+    const handleNavigate = (direction: -1 | 1) => {
+        const next = new Date(selectedDate);
+        if (viewMode === "day") {
+            next.setDate(next.getDate() + direction);
+        } else if (viewMode === "week") {
+            next.setDate(next.getDate() + direction * 7);
+        } else {
+            next.setMonth(next.getMonth() + direction);
+        }
+        setSelectedDate(next);
+    };
 
-    // Расчет ячеек календарного месяца (Пн = 0 ... Вс = 6)
-    const firstDayOfMonth = new Date(year, month, 1).getDay();
-    const startOffset = firstDayOfMonth === 0 ? 6 : firstDayOfMonth - 1;
-    const daysInMonth = new Date(year, month + 1, 0).getDate();
-
-    const calendarCells: (number | null)[] = [
-        ...Array.from({ length: startOffset }, () => null),
-        ...Array.from({ length: daysInMonth }, (_, i) => i + 1),
-    ];
-    while (calendarCells.length % 7 !== 0) {
-        calendarCells.push(null);
-    }
+    // Заголовок периода в шапке календаря
+    const getHeaderTitle = () => {
+        if (viewMode === "day") {
+            return selectedDate.toLocaleDateString("ru-RU", {
+                weekday: "long",
+                day: "numeric",
+                month: "long",
+                year: "numeric",
+            });
+        }
+        if (viewMode === "week") {
+            const start = getMonday(selectedDate);
+            const end = new Date(start);
+            end.setDate(start.getDate() + 6);
+            const startStr = start.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+            const endStr = end.toLocaleDateString("ru-RU", {
+                day: "numeric",
+                month: "short",
+                year: "numeric",
+            });
+            return `${startStr} — ${endStr}`;
+        }
+        return selectedDate.toLocaleDateString("ru-RU", {
+            month: "long",
+            year: "numeric",
+        });
+    };
 
     // Фильтрация записей
     const filteredAppointments = appointments.filter((a) => {
@@ -107,10 +152,30 @@ export function AppointmentsCalendar({ appointments, bays, technicians, services
         technicians.find((t) => t.id === techFilter) ?? selectedAppt?.technician ?? technicians[0];
     const activeShift = activeTech?.schedules[0];
 
-    const selectedDayCount = filteredAppointments.filter((a) => {
-        const d = new Date(a.startTime);
-        return d.getFullYear() === year && d.getMonth() === month && d.getDate() === selectedDay;
-    }).length;
+    const selectedDayAppointments = filteredAppointments.filter((a) =>
+        isSameDay(new Date(a.startTime), selectedDate)
+    );
+
+    // Расчет ячеек для режима "Месяц"
+    const firstDayOfMonth = new Date(year, month, 1).getDay();
+    const startOffset = firstDayOfMonth === 0 ? 6 : firstDayOfMonth - 1;
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+
+    const monthCells: (Date | null)[] = [
+        ...Array.from({ length: startOffset }, () => null),
+        ...Array.from({ length: daysInMonth }, (_, i) => new Date(year, month, i + 1)),
+    ];
+    while (monthCells.length % 7 !== 0) {
+        monthCells.push(null);
+    }
+
+    // Расчет 7 дней для режима "Неделя"
+    const monday = getMonday(selectedDate);
+    const weekDates = Array.from({ length: 7 }, (_, i) => {
+        const d = new Date(monday);
+        d.setDate(monday.getDate() + i);
+        return d;
+    });
 
     return (
         <div className="flex flex-1 overflow-hidden">
@@ -145,43 +210,67 @@ export function AppointmentsCalendar({ appointments, bays, technicians, services
                         </button>
                     </div>
 
-                    {/* Навигация по месяцам + переключатель День / Неделя / Месяц */}
+                    {/* Навигация + переключатель День / Неделя / Месяц */}
                     <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="flex items-center gap-2">
                             <button
                                 type="button"
-                                onClick={() => setCurrentDate(new Date(year, month - 1, 1))}
+                                onClick={() => handleNavigate(-1)}
                                 className="w-7 h-7 rounded-lg bg-[#11161D] border border-[#1E2530] text-zinc-300 hover:bg-zinc-800 text-xs"
                             >
                                 ‹
                             </button>
                             <button
                                 type="button"
-                                onClick={() => setCurrentDate(new Date(year, month + 1, 1))}
+                                onClick={() => handleNavigate(1)}
                                 className="w-7 h-7 rounded-lg bg-[#11161D] border border-[#1E2530] text-zinc-300 hover:bg-zinc-800 text-xs"
                             >
                                 ›
                             </button>
-                            <span className="text-base font-bold text-zinc-100 capitalize ml-1">{monthName}</span>
+                            <span className="text-base font-bold text-zinc-100 capitalize ml-1">
+                                {getHeaderTitle()}
+                            </span>
                             <button
                                 type="button"
-                                onClick={() => {
-                                    const now = new Date();
-                                    setCurrentDate(now);
-                                    setSelectedDay(now.getDate());
-                                }}
+                                onClick={() => setSelectedDate(new Date())}
                                 className="ml-2 px-2.5 py-1 rounded-lg bg-[#11161D] border border-[#1E2530] text-xs text-zinc-300 hover:bg-zinc-800"
                             >
                                 Сегодня
                             </button>
                         </div>
 
+                        {/* Рабочие кнопки переключения режима */}
                         <div className="flex items-center bg-[#11161D] border border-[#1E2530] rounded-lg p-0.5 text-xs">
-                            <span className="px-3 py-1 text-zinc-400">День</span>
-                            <span className="px-3 py-1 text-zinc-400">Неделя</span>
-                            <span className="px-3 py-1 rounded-md bg-emerald-500 text-[#0B0E11] font-semibold">
+                            <button
+                                type="button"
+                                onClick={() => setViewMode("day")}
+                                className={`px-3 py-1 rounded-md transition ${viewMode === "day"
+                                    ? "bg-emerald-500 text-[#0B0E11] font-semibold"
+                                    : "text-zinc-400 hover:text-zinc-200"
+                                    }`}
+                            >
+                                День
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setViewMode("week")}
+                                className={`px-3 py-1 rounded-md transition ${viewMode === "week"
+                                    ? "bg-emerald-500 text-[#0B0E11] font-semibold"
+                                    : "text-zinc-400 hover:text-zinc-200"
+                                    }`}
+                            >
+                                Неделя
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setViewMode("month")}
+                                className={`px-3 py-1 rounded-md transition ${viewMode === "month"
+                                    ? "bg-emerald-500 text-[#0B0E11] font-semibold"
+                                    : "text-zinc-400 hover:text-zinc-200"
+                                    }`}
+                            >
                                 Месяц
-                            </span>
+                            </button>
                         </div>
                     </div>
 
@@ -249,75 +338,47 @@ export function AppointmentsCalendar({ appointments, bays, technicians, services
                         </div>
                     )}
 
-                    {/* Календарная сетка месяца */}
-                    <div className="bg-[#11161D] border border-[#1E2530] rounded-xl overflow-hidden flex-1 flex flex-col">
-                        <div className="grid grid-cols-7 border-b border-[#1E2530] bg-[#0E1319] text-[11px] font-medium text-zinc-500 text-center py-2">
-                            <div>ПН</div>
-                            <div>ВТ</div>
-                            <div>СР</div>
-                            <div>ЧТ</div>
-                            <div>ПТ</div>
-                            <div>СБ</div>
-                            <div>ВС</div>
-                        </div>
-
-                        <div className="grid grid-cols-7 flex-1 divide-x divide-y divide-[#1E2530]">
-                            {calendarCells.map((day, idx) => {
-                                if (!day) {
-                                    return <div key={idx} className="bg-[#0B0E11]/60 min-h-[105px] p-2" />;
-                                }
-
-                                const dayAppointments = filteredAppointments.filter((a) => {
-                                    const d = new Date(a.startTime);
-                                    return d.getFullYear() === year && d.getMonth() === month && d.getDate() === day;
-                                });
-
-                                const isSelected = day === selectedDay;
+                    {/* ================= РЕЖИМ 1: ДЕНЬ (Почасовой таймлайн) ================= */}
+                    {viewMode === "day" && (
+                        <div className="bg-[#11161D] border border-[#1E2530] rounded-xl overflow-hidden flex-1 divide-y divide-[#1E2530]">
+                            {HOURS.map((hour) => {
+                                const hourAppts = selectedDayAppointments.filter(
+                                    (a) => new Date(a.startTime).getHours() === hour
+                                );
 
                                 return (
-                                    <div
-                                        key={idx}
-                                        onClick={() => setSelectedDay(day)}
-                                        className={`min-h-[105px] p-1.5 transition cursor-pointer flex flex-col gap-1 ${isSelected ? "bg-[#151D26]" : "hover:bg-[#131820]"
-                                            }`}
-                                    >
-                                        <div className="flex items-center justify-between px-1">
-                                            <span
-                                                className={`text-xs font-medium w-6 h-6 flex items-center justify-center rounded-md ${isSelected
-                                                        ? "bg-emerald-500 text-[#0B0E11] font-bold"
-                                                        : "text-zinc-400"
-                                                    }`}
-                                            >
-                                                {day}
-                                            </span>
+                                    <div key={hour} className="flex min-h-[58px]">
+                                        <div className="w-20 py-3 px-3 text-right font-mono text-xs text-zinc-500 border-r border-[#1E2530] bg-[#0E1319] shrink-0">
+                                            {String(hour).padStart(2, "0")}:00
                                         </div>
-
-                                        {/* Карточки записей внутри дня */}
-                                        <div className="space-y-1">
-                                            {dayAppointments.map((appt) => {
-                                                const timeStr = new Date(appt.startTime).toLocaleTimeString("ru-RU", {
-                                                    hour: "2-digit",
-                                                    minute: "2-digit",
-                                                });
+                                        <div className="flex-1 p-2 flex flex-wrap gap-2 items-center">
+                                            {hourAppts.map((appt) => {
                                                 const colorCls = cardColors[appt.status] ?? cardColors.CONFIRMED;
                                                 const activeCard = selectedAppt?.id === appt.id;
+                                                const timeRange = `${new Date(appt.startTime).toLocaleTimeString("ru-RU", {
+                                                    hour: "2-digit",
+                                                    minute: "2-digit",
+                                                })}–${new Date(appt.endTime).toLocaleTimeString("ru-RU", {
+                                                    hour: "2-digit",
+                                                    minute: "2-digit",
+                                                })}`;
 
                                                 return (
                                                     <div
                                                         key={appt.id}
-                                                        onClick={(e) => {
-                                                            e.stopPropagation();
-                                                            setSelectedDay(day);
-                                                            setSelectedApptId(appt.id);
-                                                        }}
-                                                        className={`p-1.5 rounded border text-[10px] leading-tight transition ${colorCls} ${activeCard ? "ring-1 ring-white/50" : ""
+                                                        onClick={() => setSelectedApptId(appt.id)}
+                                                        className={`flex-1 min-w-[240px] p-2.5 rounded-lg border cursor-pointer transition ${colorCls} ${activeCard ? "ring-1 ring-white/60" : ""
                                                             }`}
                                                     >
-                                                        <div className="font-semibold truncate">
-                                                            {timeStr} {appt.service.name}
+                                                        <div className="flex items-center justify-between text-xs font-semibold">
+                                                            <span>
+                                                                {timeRange} · {appt.service.name}
+                                                            </span>
+                                                            <span className="text-[11px] opacity-80">{appt.bay.name}</span>
                                                         </div>
-                                                        <div className="text-zinc-300/80 truncate mt-0.5">
-                                                            {appt.vehicle.makeModel} · {appt.bay.name}
+                                                        <div className="text-[11px] text-zinc-300/80 mt-1">
+                                                            {appt.vehicle.makeModel} ({appt.vehicle.licensePlate}) • Мастер:{" "}
+                                                            {appt.technician.fullName}
                                                         </div>
                                                     </div>
                                                 );
@@ -327,20 +388,178 @@ export function AppointmentsCalendar({ appointments, bays, technicians, services
                                 );
                             })}
                         </div>
-                    </div>
+                    )}
+
+                    {/* ================= РЕЖИМ 2: НЕДЕЛЯ (7 колонок Пн–Вс) ================= */}
+                    {viewMode === "week" && (
+                        <div className="bg-[#11161D] border border-[#1E2530] rounded-xl overflow-hidden flex-1 flex flex-col">
+                            <div className="grid grid-cols-7 border-b border-[#1E2530] bg-[#0E1319] divide-x divide-[#1E2530]">
+                                {weekDates.map((d, idx) => {
+                                    const isSelected = isSameDay(d, selectedDate);
+                                    return (
+                                        <button
+                                            key={idx}
+                                            type="button"
+                                            onClick={() => setSelectedDate(d)}
+                                            className={`py-2.5 px-2 text-center transition ${isSelected ? "bg-[#151D26]" : "hover:bg-[#131820]"
+                                                }`}
+                                        >
+                                            <div className="text-[10px] font-medium text-zinc-500">{WEEK_DAYS[idx]}</div>
+                                            <div
+                                                className={`mt-1 mx-auto w-7 h-7 rounded-lg flex items-center justify-center text-xs font-semibold ${isSelected ? "bg-emerald-500 text-[#0B0E11]" : "text-zinc-200"
+                                                    }`}
+                                            >
+                                                {d.getDate()}
+                                            </div>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+
+                            <div className="grid grid-cols-7 flex-1 divide-x divide-[#1E2530]">
+                                {weekDates.map((d, idx) => {
+                                    const dayAppts = filteredAppointments.filter((a) =>
+                                        isSameDay(new Date(a.startTime), d)
+                                    );
+                                    const isSelected = isSameDay(d, selectedDate);
+
+                                    return (
+                                        <div
+                                            key={idx}
+                                            onClick={() => setSelectedDate(d)}
+                                            className={`min-h-[360px] p-2 space-y-2 cursor-pointer transition ${isSelected ? "bg-[#151D26]/70" : ""
+                                                }`}
+                                        >
+                                            {dayAppts.length > 0 ? (
+                                                dayAppts.map((appt) => {
+                                                    const timeStr = new Date(appt.startTime).toLocaleTimeString("ru-RU", {
+                                                        hour: "2-digit",
+                                                        minute: "2-digit",
+                                                    });
+                                                    const colorCls = cardColors[appt.status] ?? cardColors.CONFIRMED;
+                                                    const activeCard = selectedAppt?.id === appt.id;
+
+                                                    return (
+                                                        <div
+                                                            key={appt.id}
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                setSelectedDate(d);
+                                                                setSelectedApptId(appt.id);
+                                                            }}
+                                                            className={`p-2 rounded-lg border text-[11px] space-y-1 transition ${colorCls} ${activeCard ? "ring-1 ring-white/60" : ""
+                                                                }`}
+                                                        >
+                                                            <div className="font-mono font-bold text-[10px]">{timeStr}</div>
+                                                            <div className="font-semibold leading-snug">{appt.service.name}</div>
+                                                            <div className="text-[10px] text-zinc-300/80">
+                                                                {appt.vehicle.makeModel}
+                                                            </div>
+                                                            <div className="text-[10px] text-zinc-400">
+                                                                {appt.bay.name} · {appt.technician.fullName.split(" ")[0]}
+                                                            </div>
+                                                        </div>
+                                                    );
+                                                })
+                                            ) : (
+                                                <div className="text-[10px] text-zinc-600 text-center pt-6">Нет записей</div>
+                                            )}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* ================= РЕЖИМ 3: МЕСЯЦ (Календарная сетка) ================= */}
+                    {viewMode === "month" && (
+                        <div className="bg-[#11161D] border border-[#1E2530] rounded-xl overflow-hidden flex-1 flex flex-col">
+                            <div className="grid grid-cols-7 border-b border-[#1E2530] bg-[#0E1319] text-[11px] font-medium text-zinc-500 text-center py-2">
+                                {WEEK_DAYS.map((wd) => (
+                                    <div key={wd}>{wd}</div>
+                                ))}
+                            </div>
+
+                            <div className="grid grid-cols-7 flex-1 divide-x divide-y divide-[#1E2530]">
+                                {monthCells.map((cellDate, idx) => {
+                                    if (!cellDate) {
+                                        return <div key={idx} className="bg-[#0B0E11]/60 min-h-[105px] p-2" />;
+                                    }
+
+                                    const dayAppointments = filteredAppointments.filter((a) =>
+                                        isSameDay(new Date(a.startTime), cellDate)
+                                    );
+                                    const isSelected = isSameDay(cellDate, selectedDate);
+
+                                    return (
+                                        <div
+                                            key={idx}
+                                            onClick={() => setSelectedDate(cellDate)}
+                                            className={`min-h-[105px] p-1.5 transition cursor-pointer flex flex-col gap-1 ${isSelected ? "bg-[#151D26]" : "hover:bg-[#131820]"
+                                                }`}
+                                        >
+                                            <div className="flex items-center justify-between px-1">
+                                                <span
+                                                    className={`text-xs font-medium w-6 h-6 flex items-center justify-center rounded-md ${isSelected
+                                                        ? "bg-emerald-500 text-[#0B0E11] font-bold"
+                                                        : "text-zinc-400"
+                                                        }`}
+                                                >
+                                                    {cellDate.getDate()}
+                                                </span>
+                                            </div>
+
+                                            <div className="space-y-1">
+                                                {dayAppointments.map((appt) => {
+                                                    const timeStr = new Date(appt.startTime).toLocaleTimeString("ru-RU", {
+                                                        hour: "2-digit",
+                                                        minute: "2-digit",
+                                                    });
+                                                    const colorCls = cardColors[appt.status] ?? cardColors.CONFIRMED;
+                                                    const activeCard = selectedAppt?.id === appt.id;
+
+                                                    return (
+                                                        <div
+                                                            key={appt.id}
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                setSelectedDate(cellDate);
+                                                                setSelectedApptId(appt.id);
+                                                            }}
+                                                            className={`p-1.5 rounded border text-[10px] leading-tight transition ${colorCls} ${activeCard ? "ring-1 ring-white/50" : ""
+                                                                }`}
+                                                        >
+                                                            <div className="font-semibold truncate">
+                                                                {timeStr} {appt.service.name}
+                                                            </div>
+                                                            <div className="text-zinc-300/80 truncate mt-0.5">
+                                                                {appt.vehicle.makeModel} · {appt.bay.name}
+                                                            </div>
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
 
                     {/* Нижняя строка статистики календаря */}
                     <div className="flex items-center justify-between text-[11px] text-zinc-500 pt-1">
-                        <span>{filteredAppointments.length} записей за месяц</span>
+                        <span>Всего записей: {filteredAppointments.length}</span>
                         <span>
-                            Выбрано: {selectedDay} {monthName.split(" ")[0]} · {selectedDayCount} записи
+                            Выбрано:{" "}
+                            {selectedDate.toLocaleDateString("ru-RU", { day: "numeric", month: "long" })} ·{" "}
+                            {selectedDayAppointments.length} зап.
                         </span>
                         <span>Время сервиса: UTC+3</span>
                     </div>
                 </div>
             </div>
 
-            {/* Правая панель: Детали записи (как на первом скриншоте) */}
+            {/* Правая панель: Детали записи */}
             <aside className="w-80 bg-[#0E1319] border-l border-[#1E2530] p-5 flex flex-col justify-between overflow-y-auto shrink-0">
                 {selectedAppt ? (
                     <div className="space-y-5">
@@ -362,7 +581,8 @@ export function AppointmentsCalendar({ appointments, bays, technicians, services
                                 {selectedAppt.service.name}
                             </h2>
                             <div className="text-xs text-zinc-400 mt-0.5">
-                                Заказ-наряд {selectedAppt.workOrder ? `#${selectedAppt.workOrder.orderNumber}` : "не открыт"}
+                                Заказ-наряд{" "}
+                                {selectedAppt.workOrder ? `#${selectedAppt.workOrder.orderNumber}` : "не открыт"}
                             </div>
                         </div>
 
@@ -419,7 +639,6 @@ export function AppointmentsCalendar({ appointments, bays, technicians, services
                             </div>
                         </div>
 
-                        {/* Смета на ремонт */}
                         <div className="p-3.5 rounded-xl bg-[#11161D] border border-[#1E2530] space-y-2 text-xs">
                             <div className="font-semibold text-zinc-200">Смета на ремонт</div>
                             <div className="flex justify-between text-zinc-400">
@@ -448,7 +667,6 @@ export function AppointmentsCalendar({ appointments, bays, technicians, services
                             </div>
                         </div>
 
-                        {/* Готовность к визиту */}
                         <div className="p-3 rounded-xl bg-[#11161D] border border-[#1E2530] space-y-1.5 text-[11px]">
                             <div className="font-semibold text-zinc-200">Готовность к визиту</div>
                             <div className="text-emerald-400">
@@ -472,7 +690,6 @@ export function AppointmentsCalendar({ appointments, bays, technicians, services
                             </div>
                         )}
 
-                        {/* Кнопки действий */}
                         <div className="space-y-2 pt-2">
                             {!selectedAppt.workOrder ? (
                                 <form

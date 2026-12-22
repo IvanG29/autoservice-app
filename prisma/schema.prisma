@@ -16,6 +16,13 @@ enum AppointmentStatus {
   CANCELLED   // Отменено
 }
 
+enum UserRole {
+  ADMIN    // Управляющий / Администратор
+  ADVISOR  // Мастер-приемщик
+  MECHANIC // Автомеханик
+  CLIENT   // Клиент автосервиса
+}
+
 // Статусы заказ-наряда
 enum WorkOrderStatus {
   OPEN              // Открыт (в работе)
@@ -35,6 +42,21 @@ enum AutomationRuleType {
   APPOINTMENT_REMINDER // SMS-напоминание о визите за 24ч
   INVOICE_REMINDER     // Напоминание о неоплаченном счете
   PARTS_REORDER        // Формирование черновика дозаказа деталей
+}
+
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  email        String?   @unique
+  phone        String    @unique
+  passwordHash String    @map("password_hash")
+  fullName     String    @map("full_name")
+  role         UserRole  @default(CLIENT)
+  customerId   String?   @unique @map("customer_id") @db.Uuid
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  customer     Customer? @relation(fields: [customerId], references: [id])
+
+  @@map("users")
 }
 
 // 1. Клиенты автосервиса

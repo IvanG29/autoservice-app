@@ -45,8 +45,8 @@ export default async function AutomationsPage() {
                                 <div className="flex items-center justify-between">
                                     <span
                                         className={`px-2.5 py-0.5 rounded-full text-xs font-medium ${auto.isActive
-                                                ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
-                                                : "bg-zinc-800 text-zinc-400"
+                                            ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                                            : "bg-zinc-800 text-zinc-400"
                                             }`}
                                     >
                                         {auto.isActive ? "Активно" : "Отключено"}
@@ -69,8 +69,8 @@ export default async function AutomationsPage() {
                                 <button
                                     type="submit"
                                     className={`w-full py-2 rounded-lg text-xs font-medium transition ${auto.isActive
-                                            ? "bg-zinc-800 hover:bg-zinc-700 text-zinc-200"
-                                            : "bg-emerald-600 hover:bg-emerald-500 text-white"
+                                        ? "bg-zinc-800 hover:bg-zinc-700 text-zinc-200"
+                                        : "bg-emerald-600 hover:bg-emerald-500 text-white"
                                         }`}
                                 >
                                     {auto.isActive ? "Приостановить правило" : "Включить правило"}
