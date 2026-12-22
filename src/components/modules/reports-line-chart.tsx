@@ -43,7 +43,7 @@ export function ReportsLineChart({ data }: { data: ReportChartPoint[] }) {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#1E2530] px-6 py-4">
                 <div>
                     <h2 className="text-base font-semibold text-zinc-100">
-                        Динамика выручки автосервиса (Area Chart)
+                        Динамика выручки автосервиса
                     </h2>
                     <p className="text-xs text-zinc-500 mt-0.5">
                         Сравнение поступлений от работ и продажи запчастей за выбранный период
