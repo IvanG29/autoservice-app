@@ -1,5 +1,6 @@
 "use server";
 
+import { hashPassword } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 
@@ -271,4 +272,95 @@ export async function createServiceAction(formData: FormData) {
 
     revalidatePath("/settings");
     revalidatePath("/appointments");
+}
+
+// 11. Добавление нового автомеханика (и опционально создание учетной записи для входа)
+export async function createTechnicianAction(formData: FormData) {
+    const fullName = String(formData.get("fullName") || "").trim();
+    const specialty = String(formData.get("specialty") || "").trim();
+    const phone = String(formData.get("phone") || "").trim();
+    const password = String(formData.get("password") || "").trim();
+
+    if (fullName.length < 2 || specialty.length < 2) return;
+
+    await prisma.$transaction(async (tx) => {
+        // 1. Создаем карточку мастера для календаря и заказ-нарядов
+        await tx.technician.create({
+            data: {
+                fullName,
+                specialty,
+                isActive: true,
+            },
+        });
+
+        // 2. Если указаны телефон и пароль — создаем учетную запись для входа в систему
+        if (phone.length >= 6 && password.length >= 4) {
+            await tx.user.upsert({
+                where: { phone },
+                update: {
+                    fullName,
+                    passwordHash: hashPassword(password),
+                    role: "MECHANIC",
+                },
+                create: {
+                    fullName,
+                    phone,
+                    passwordHash: hashPassword(password),
+                    role: "MECHANIC",
+                },
+            });
+        }
+    });
+
+    revalidatePath("/settings");
+    revalidatePath("/appointments");
+    revalidatePath("/dashboard");
+    revalidatePath("/portal");
+}
+
+// 12. Переключение статуса мастера (Активен / В отпуске или неактивен)
+export async function toggleTechnicianStatusAction(id: string, isActive: boolean) {
+    await prisma.technician.update({
+        where: { id },
+        data: { isActive: !isActive },
+    });
+
+    revalidatePath("/settings");
+    revalidatePath("/appointments");
+    revalidatePath("/dashboard");
+}
+
+// 13. Создание новой номенклатуры запчасти на складе
+export async function createSparePartAction(formData: FormData) {
+    const sku = String(formData.get("sku") || "").trim().toUpperCase();
+    const name = String(formData.get("name") || "").trim();
+    const stockQuantity = Number(formData.get("stockQuantity") || 0);
+    const minStockThreshold = Number(formData.get("minStockThreshold") || 5);
+    const costPrice = Number(formData.get("costPrice") || 0);
+    const unitPrice = Number(formData.get("unitPrice") || 0);
+
+    if (!sku || !name || unitPrice < 0) return;
+
+    await prisma.sparePart.upsert({
+        where: { sku },
+        update: {
+            name,
+            stockQuantity: { increment: stockQuantity },
+            minStockThreshold,
+            costPrice,
+            unitPrice,
+        },
+        create: {
+            sku,
+            name,
+            stockQuantity,
+            minStockThreshold,
+            costPrice,
+            unitPrice,
+        },
+    });
+
+    revalidatePath("/inventory");
+    revalidatePath("/work-orders");
+    revalidatePath("/dashboard");
 }

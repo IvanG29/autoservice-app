@@ -2,6 +2,12 @@ import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import Link from "next/link";
+import { Progress } from "@/components/ui/progress";
+import { RevenueLineChart, type ChartPoint } from "@/components/modules/revenue-line-chart";
+import {
+    DashboardPeriodPicker,
+    type DashboardPeriod,
+} from "@/components/modules/dashboard-period-picker";
 
 const statusBadgeMap: Record<string, { text: string; cls: string }> = {
     CONFIRMED: {
@@ -22,31 +28,88 @@ const statusBadgeMap: Record<string, { text: string; cls: string }> = {
     },
 };
 
-export default async function DashboardPage() {
+function getPeriodRange(period: DashboardPeriod, now: Date) {
+    const monthShort = now.toLocaleDateString("ru-RU", { month: "short" }).replace(".", "");
+    const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+
+    if (period === "today") {
+        return {
+            start: new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0),
+            end: new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59),
+            label: now.toLocaleDateString("ru-RU", { day: "numeric", month: "short", year: "numeric" }),
+        };
+    }
+
+    if (period === "week") {
+        const start = new Date(now);
+        start.setDate(now.getDate() - 6);
+        start.setHours(0, 0, 0, 0);
+        return {
+            start,
+            end: new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59),
+            label: "Последние 7 дней",
+        };
+    }
+
+    if (period === "prev_month") {
+        const prevStart = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0);
+        const prevEnd = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59);
+        const prevMonthName = prevStart.toLocaleDateString("ru-RU", { month: "short" }).replace(".", "");
+        return {
+            start: prevStart,
+            end: prevEnd,
+            label: `1–${prevEnd.getDate()} ${prevMonthName}. ${prevStart.getFullYear()}`,
+        };
+    }
+
+    if (period === "all") {
+        return {
+            start: new Date(2000, 0, 1),
+            end: new Date(2100, 0, 1),
+            label: "За всё время",
+        };
+    }
+
+    return {
+        start: new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0),
+        end: new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59),
+        label: `1–${daysInMonth} ${monthShort}. ${now.getFullYear()}`,
+    };
+}
+
+export default async function DashboardPage({
+    searchParams,
+}: {
+    searchParams: Promise<{ period?: string }>;
+}) {
     const session = await getSession();
     if (!session) redirect("/login");
     if (session.role === "CLIENT") redirect("/portal");
 
+    const resolvedParams = await searchParams;
+    const validPeriods: DashboardPeriod[] = ["today", "week", "month", "prev_month", "all"];
+    const period: DashboardPeriod = validPeriods.includes(resolvedParams.period as DashboardPeriod)
+        ? (resolvedParams.period as DashboardPeriod)
+        : "month";
+
     const now = new Date();
+    const { start: rangeStart, end: rangeEnd, label: periodLabel } = getPeriodRange(period, now);
+
     const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
     const endOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59);
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59);
 
     const [
         bays,
         todayAppointments,
-        workOrders,
+        allWorkOrders,
         allParts,
         unpaidInvoicesCount,
         automations,
         activeTechCount,
     ] = await Promise.all([
-        prisma.bay.findMany(),
+        prisma.bay.findMany({ orderBy: { name: "asc" } }),
         prisma.appointment.findMany({
-            where: {
-                startTime: { gte: startOfDay, lte: endOfDay },
-            },
+            where: { startTime: { gte: startOfDay, lte: endOfDay } },
             orderBy: { startTime: "asc" },
             take: 6,
             include: { customer: true, vehicle: true, service: true, technician: true },
@@ -62,72 +125,90 @@ export default async function DashboardPage() {
         prisma.technician.count({ where: { isActive: true } }),
     ]);
 
-    // Финансовые метрики из реальных заказ-нарядов
-    const totalRevenue = workOrders.reduce(
+    // Фильтрация заказ-нарядов по выбранному периоду
+    const filteredWorkOrders = allWorkOrders.filter((wo) => {
+        const date = wo.closedAt ?? wo.appointment.startTime;
+        return date >= rangeStart && date <= rangeEnd;
+    });
+
+    // Финансовые метрики за период
+    const totalRevenue = filteredWorkOrders.reduce(
         (acc, w) => acc + Number(w.laborTotal) + Number(w.partsTotal),
         0
     );
-    const partsRevenue = workOrders.reduce((acc, w) => acc + Number(w.partsTotal), 0);
-    const grossProfit = workOrders.reduce((acc, w) => acc + Number(w.grossProfit), 0);
-    const closedOrdersCount = workOrders.filter((w) => w.status === "CLOSED").length;
+    const partsRevenue = filteredWorkOrders.reduce((acc, w) => acc + Number(w.partsTotal), 0);
+    const grossProfit = filteredWorkOrders.reduce((acc, w) => acc + Number(w.grossProfit), 0);
+    const closedOrdersCount = filteredWorkOrders.filter((w) => w.status === "CLOSED").length;
 
-    // Загрузка боксов и статусы нарядов
-    const occupiedBaysCount = bays.filter((b) => b.isOccupied).length;
+    // Точный расчет текущей загрузки боксов и мастеров
+    const activeBayIds = new Set([
+        ...bays.filter((b) => b.isOccupied).map((b) => b.id),
+        ...todayAppointments.filter((a) => a.status === "IN_PROGRESS").map((a) => a.bayId),
+    ]);
+
+    const occupiedBaysCount = activeBayIds.size;
     const occupancyPercent =
         bays.length > 0 ? Math.round((occupiedBaysCount / bays.length) * 100) : 0;
 
-    const inProgressOrdersCount = workOrders.filter((w) => w.status === "OPEN").length;
+    const repairBays = bays.filter((b) => b.bayType === "REPAIR");
+    const washBays = bays.filter((b) => b.bayType === "WASH");
+
+    const busyRepair = repairBays.filter((b) => activeBayIds.has(b.id)).length;
+    const repairPct = repairBays.length > 0 ? Math.round((busyRepair / repairBays.length) * 100) : 0;
+
+    const busyWash = washBays.filter((b) => activeBayIds.has(b.id)).length;
+    const washPct = washBays.length > 0 ? Math.round((busyWash / washBays.length) * 100) : 0;
+
+    const inProgressOrdersCount = allWorkOrders.filter((w) => w.status === "OPEN").length;
+    const activeWorkCount = Math.max(inProgressOrdersCount, occupiedBaysCount);
     const techLoadPercent =
-        activeTechCount > 0
-            ? Math.min(100, Math.round((inProgressOrdersCount / activeTechCount) * 100))
-            : 0;
+        activeTechCount > 0 ? Math.min(100, Math.round((activeWorkCount / activeTechCount) * 100)) : 0;
 
-    const awaitingApproval = workOrders.filter((w) => w.status === "AWAITING_APPROVAL").length;
-    const readyPickup = workOrders.filter((w) => w.status === "READY_FOR_PICKUP").length;
+    const awaitingApproval = allWorkOrders.filter((w) => w.status === "AWAITING_APPROVAL").length;
+    const readyPickup = allWorkOrders.filter((w) => w.status === "READY_FOR_PICKUP").length;
 
-    // Позиции склада ниже минимального порога
+    // Дефицитные позиции склада
     const lowStockParts = allParts
         .filter((p) => p.stockQuantity <= p.minStockThreshold)
         .slice(0, 4);
 
-    // Реальная разбивка выручки текущего месяца по 4 неделям
-    const monthShort = now.toLocaleDateString("ru-RU", { month: "short" }).replace(".", "");
-    const daysInMonth = endOfMonth.getDate();
-    const weekRanges = [
-        { label: `1–7 ${monthShort}`, start: 1, end: 7 },
-        { label: `8–14 ${monthShort}`, start: 8, end: 14 },
-        { label: `15–21 ${monthShort}`, start: 15, end: 21 },
-        { label: `22–${daysInMonth} ${monthShort}`, start: 22, end: daysInMonth },
-    ];
+    // Формирование точек по дням для интерактивного линейного графика shadcn
+    const targetMonthDate =
+        period === "prev_month"
+            ? new Date(now.getFullYear(), now.getMonth() - 1, 1)
+            : new Date(now.getFullYear(), now.getMonth(), 1);
 
-    const weeklyBars = weekRanges.map((range) => {
-        const ordersInWeek = workOrders.filter((wo) => {
-            const date = wo.closedAt ?? wo.appointment.startTime;
-            return (
-                date >= startOfMonth &&
-                date <= endOfMonth &&
-                date.getDate() >= range.start &&
-                date.getDate() <= range.end
-            );
-        });
+    const chartDaysInMonth = new Date(
+        targetMonthDate.getFullYear(),
+        targetMonthDate.getMonth() + 1,
+        0
+    ).getDate();
 
-        const labor = ordersInWeek.reduce((s, w) => s + Number(w.laborTotal), 0);
-        const parts = ordersInWeek.reduce((s, w) => s + Number(w.partsTotal), 0);
-        return { label: range.label, labor, parts };
-    });
+    const dailyMap = new Map<string, ChartPoint>();
+    for (let d = 1; d <= chartDaysInMonth; d++) {
+        const dateObj = new Date(targetMonthDate.getFullYear(), targetMonthDate.getMonth(), d);
+        const key = dateObj.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+        dailyMap.set(key, { date: key, labor: 0, parts: 0 });
+    }
 
-    const maxBar = Math.max(
-        ...weeklyBars.map((b) => b.labor + b.parts),
-        1000
-    );
+    for (const wo of filteredWorkOrders) {
+        const dateObj = wo.closedAt ?? wo.appointment.startTime;
+        const key = dateObj.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+        const existing = dailyMap.get(key);
+        if (existing) {
+            existing.labor += Number(wo.laborTotal);
+            existing.parts += Number(wo.partsTotal);
+        }
+    }
 
-    // Счетчики автоматизаций из БД
+    const chartData = Array.from(dailyMap.values());
+
+    // Счетчики автоматизаций
     const smsQueueCount =
         automations.find((a) => a.ruleType === "APPOINTMENT_REMINDER")?.queuedCount ?? 0;
     const reorderDraftsCount =
         automations.find((a) => a.ruleType === "PARTS_REORDER")?.queuedCount ?? lowStockParts.length;
 
-    // Инициалы пользователя и текущая дата
     const initials = session.fullName
         .split(" ")
         .map((n) => n[0])
@@ -140,8 +221,6 @@ export default async function DashboardPage() {
         day: "numeric",
         month: "short",
     });
-
-    const periodLabel = `1–${daysInMonth} ${monthShort}. ${now.getFullYear()}`;
 
     return (
         <div className="min-h-full flex flex-col">
@@ -163,7 +242,7 @@ export default async function DashboardPage() {
             </header>
 
             <div className="p-6 space-y-5 flex-1">
-                {/* Заголовок + кнопки */}
+                {/* Заголовок + выбор периода */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div>
                         <h1 className="text-2xl font-bold text-zinc-100">Дашборд автосервиса</h1>
@@ -172,9 +251,7 @@ export default async function DashboardPage() {
                         </p>
                     </div>
                     <div className="flex items-center gap-2.5">
-                        <div className="px-3 py-1.5 rounded-lg bg-[#11161D] border border-[#1E2530] text-xs text-zinc-300">
-                            {periodLabel}
-                        </div>
+                        <DashboardPeriodPicker currentPeriod={period} currentLabel={periodLabel} />
                         <Link
                             href="/appointments"
                             className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-[#0B0E11] font-semibold text-xs transition"
@@ -192,7 +269,9 @@ export default async function DashboardPage() {
                             {totalRevenue.toLocaleString("ru-RU")} ₽
                         </div>
                         <div className="text-[11px] text-zinc-500 mt-1.5">
-                            {workOrders.length > 0 ? `по ${workOrders.length} нарядам` : "нет закрытых нарядов"}
+                            {filteredWorkOrders.length > 0
+                                ? `по ${filteredWorkOrders.length} нарядам`
+                                : "нет заказов за период"}
                         </div>
                     </div>
 
@@ -201,8 +280,8 @@ export default async function DashboardPage() {
                         <div className="text-xl font-bold text-zinc-100 mt-2">{closedOrdersCount}</div>
                         <div className="text-[11px] text-zinc-500 mt-1.5">
                             средний чек:{" "}
-                            {workOrders.length > 0
-                                ? Math.round(totalRevenue / workOrders.length).toLocaleString("ru-RU")
+                            {filteredWorkOrders.length > 0
+                                ? Math.round(totalRevenue / filteredWorkOrders.length).toLocaleString("ru-RU")
                                 : 0}{" "}
                             ₽
                         </div>
@@ -246,60 +325,11 @@ export default async function DashboardPage() {
                     </div>
                 </div>
 
-                {/* Средний ряд: Структура выручки + Загрузка автосервиса */}
+                {/* Средний ряд: Интерактивный линейный график shadcn + Загрузка с Progress shadcn */}
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                    {/* График структуры выручки */}
-                    <div className="lg:col-span-2 bg-[#11161D] border border-[#1E2530] rounded-xl p-5 flex flex-col justify-between">
-                        <div className="flex items-start justify-between">
-                            <div>
-                                <h2 className="text-sm font-semibold text-zinc-100">Структура выручки</h2>
-                                <p className="text-xs text-zinc-500">Работы и запчасти · итоги по неделям</p>
-                            </div>
-                            <div className="flex items-center gap-4 text-xs text-zinc-400">
-                                <span className="flex items-center gap-1.5">
-                                    <span className="w-2.5 h-2.5 rounded-sm bg-emerald-400" />
-                                    Работы
-                                </span>
-                                <span className="flex items-center gap-1.5">
-                                    <span className="w-2.5 h-2.5 rounded-sm bg-indigo-400" />
-                                    Запчасти
-                                </span>
-                            </div>
-                        </div>
+                    <RevenueLineChart data={chartData} />
 
-                        <div className="mt-6 grid grid-cols-4 gap-6 items-end h-44 pt-6 border-b border-[#1E2530] px-4">
-                            {weeklyBars.map((bar) => {
-                                const total = bar.labor + bar.parts;
-                                const laborH = total > 0 ? Math.max(4, Math.round((bar.labor / maxBar) * 130)) : 2;
-                                const partsH = total > 0 ? Math.round((bar.parts / maxBar) * 130) : 0;
-
-                                return (
-                                    <div key={bar.label} className="flex flex-col items-center gap-2">
-                                        <span className="text-[11px] font-semibold text-zinc-200">
-                                            {total.toLocaleString("ru-RU")} ₽
-                                        </span>
-                                        <div className="w-8 flex flex-col rounded-t overflow-hidden">
-                                            {partsH > 0 && (
-                                                <div style={{ height: `${partsH}px` }} className="bg-indigo-400 w-full" />
-                                            )}
-                                            <div
-                                                style={{ height: `${laborH}px` }}
-                                                className={`${total > 0 ? "bg-emerald-400" : "bg-zinc-800"} w-full`}
-                                            />
-                                        </div>
-                                    </div>
-                                );
-                            })}
-                        </div>
-
-                        <div className="grid grid-cols-4 gap-6 text-center pt-2 text-[11px] text-zinc-500 px-4">
-                            {weeklyBars.map((bar) => (
-                                <span key={bar.label}>{bar.label}</span>
-                            ))}
-                        </div>
-                    </div>
-
-                    {/* Загрузка автосервиса */}
+                    {/* Карточка загрузки автосервиса на компонентах shadcn Progress */}
                     <div className="bg-[#11161D] border border-[#1E2530] rounded-xl p-5 flex flex-col justify-between space-y-4">
                         <div className="flex items-center justify-between">
                             <h2 className="text-sm font-semibold text-zinc-100">Загрузка автосервиса</h2>
@@ -308,35 +338,79 @@ export default async function DashboardPage() {
                             </span>
                         </div>
 
-                        <div className="space-y-3">
+                        <div className="space-y-4">
+                            {/* 1. Общая загрузка постов (shadcn Progress + сегменты) */}
                             <div>
                                 <div className="flex justify-between text-xs mb-1.5">
                                     <span className="text-zinc-300">
                                         Занято {occupiedBaysCount} из {bays.length} постов
                                     </span>
-                                    <span className="text-zinc-400 font-mono">{occupancyPercent}%</span>
+                                    <span className="text-zinc-300 font-mono font-semibold">{occupancyPercent}%</span>
                                 </div>
-                                <div className="w-full h-2 bg-[#1A202C] rounded-full overflow-hidden">
-                                    <div
-                                        style={{ width: `${occupancyPercent}%` }}
-                                        className="h-full bg-emerald-400 rounded-full transition-all"
-                                    />
-                                </div>
+                                <Progress
+                                    value={occupancyPercent}
+                                    className="h-2 bg-[#1A202C] [&>div]:bg-emerald-400"
+                                />
+                                {bays.length > 0 && (
+                                    <div className="flex flex-wrap gap-1.5 mt-2">
+                                        {bays.map((bay) => {
+                                            const busy = activeBayIds.has(bay.id);
+                                            return (
+                                                <span
+                                                    key={bay.id}
+                                                    className={`px-2 py-0.5 rounded text-[10px] border ${busy
+                                                            ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
+                                                            : "bg-[#0B0E11] border-[#1E2530] text-zinc-500"
+                                                        }`}
+                                                >
+                                                    {bay.name}
+                                                </span>
+                                            );
+                                        })}
+                                    </div>
+                                )}
                             </div>
 
-                            <div className="pt-2 border-t border-[#1E2530] space-y-2 text-xs">
-                                <div className="flex justify-between">
+                            {/* 2. Загрузка мастеров (shadcn Progress) */}
+                            <div>
+                                <div className="flex justify-between text-xs mb-1.5">
                                     <span className="text-zinc-400">Загрузка мастеров</span>
-                                    <span className="font-semibold text-zinc-100">{techLoadPercent}%</span>
+                                    <span className="font-mono font-semibold text-zinc-200">{techLoadPercent}%</span>
                                 </div>
-                                <div className="flex justify-between">
-                                    <span className="text-zinc-400">Открытых заказ-нарядов</span>
-                                    <span className="font-semibold text-zinc-100">{inProgressOrdersCount}</span>
+                                <Progress
+                                    value={techLoadPercent}
+                                    className="h-1.5 bg-[#1A202C] [&>div]:bg-indigo-400"
+                                />
+                            </div>
+
+                            {/* 3. Раздельные шкалы: Слесарный цех и Автомойка */}
+                            <div className="pt-2 border-t border-[#1E2530] grid grid-cols-2 gap-3 text-[11px]">
+                                <div>
+                                    <div className="flex justify-between text-zinc-400 mb-1">
+                                        <span>Слесарные боксы</span>
+                                        <span className="font-mono text-zinc-300">
+                                            {busyRepair}/{repairBays.length}
+                                        </span>
+                                    </div>
+                                    <Progress
+                                        value={repairPct}
+                                        className="h-1.5 bg-[#1A202C] [&>div]:bg-emerald-400"
+                                    />
+                                </div>
+
+                                <div>
+                                    <div className="flex justify-between text-zinc-400 mb-1">
+                                        <span>Посты мойки</span>
+                                        <span className="font-mono text-zinc-300">
+                                            {busyWash}/{washBays.length}
+                                        </span>
+                                    </div>
+                                    <Progress value={washPct} className="h-1.5 bg-[#1A202C] [&>div]:bg-sky-400" />
                                 </div>
                             </div>
                         </div>
 
-                        <div className="grid grid-cols-2 gap-3 pt-2">
+                        <div className="grid grid-cols-2 gap-3 pt-1">
                             <div className="p-3 rounded-lg bg-[#0B0E11] border border-[#1E2530]">
                                 <div className="text-lg font-bold text-amber-400">{awaitingApproval}</div>
                                 <div className="text-[11px] text-zinc-400 mt-0.5">Ждут согласования</div>
@@ -349,7 +423,7 @@ export default async function DashboardPage() {
                     </div>
                 </div>
 
-                {/* Нижний ряд: Записи на сегодня + Запчасти */}
+                {/* Нижний ряд: Записи на сегодня + Запчасти с прогресс-барами остатков */}
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                     <div className="lg:col-span-2 bg-[#11161D] border border-[#1E2530] rounded-xl p-5">
                         <div className="flex items-center justify-between mb-4">
@@ -417,7 +491,7 @@ export default async function DashboardPage() {
                         )}
                     </div>
 
-                    {/* Запчасти на исходе */}
+                    {/* Виджет склада со шкалой остатка shadcn Progress */}
                     <div className="bg-[#11161D] border border-[#1E2530] rounded-xl p-5 flex flex-col justify-between space-y-4">
                         <div>
                             <div className="flex items-center justify-between">
@@ -432,17 +506,30 @@ export default async function DashboardPage() {
 
                             {lowStockParts.length > 0 ? (
                                 <div className="mt-4 space-y-2.5">
-                                    {lowStockParts.map((part) => (
-                                        <div
-                                            key={part.id}
-                                            className="flex items-center justify-between p-2.5 rounded-lg bg-[#0B0E11] border border-[#1E2530] text-xs"
-                                        >
-                                            <span className="font-medium text-zinc-200">{part.name}</span>
-                                            <span className="text-amber-400 font-mono text-[11px]">
-                                                Осталось {part.stockQuantity} / мин. {part.minStockThreshold}
-                                            </span>
-                                        </div>
-                                    ))}
+                                    {lowStockParts.map((part) => {
+                                        const ratio =
+                                            part.minStockThreshold > 0
+                                                ? Math.min(100, Math.round((part.stockQuantity / part.minStockThreshold) * 100))
+                                                : 0;
+
+                                        return (
+                                            <div
+                                                key={part.id}
+                                                className="p-2.5 rounded-lg bg-[#0B0E11] border border-[#1E2530] text-xs space-y-1.5"
+                                            >
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <span className="font-medium text-zinc-200 truncate">{part.name}</span>
+                                                    <span className="text-amber-400 font-mono text-[11px] shrink-0">
+                                                        {part.stockQuantity} / {part.minStockThreshold}
+                                                    </span>
+                                                </div>
+                                                <Progress
+                                                    value={ratio}
+                                                    className="h-1 bg-[#1A202C] [&>div]:bg-amber-400"
+                                                />
+                                            </div>
+                                        );
+                                    })}
                                 </div>
                             ) : (
                                 <div className="mt-4 py-8 text-center text-xs text-zinc-500 border border-dashed border-[#1E2530] rounded-xl">
