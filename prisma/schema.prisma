@@ -1,0 +1,218 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+
+// Статусы предварительной записи в календаре
+enum AppointmentStatus {
+  CONFIRMED   // Подтверждено (зеленый бейдж)
+  IN_PROGRESS // В работе (синий бейдж)
+  PARTS_HOLD  // Ожидание запчастей (янтарно-красный бейдж)
+  CANCELLED   // Отменено
+}
+
+// Статусы заказ-наряда
+enum WorkOrderStatus {
+  OPEN              // Открыт (в работе)
+  AWAITING_APPROVAL // Ожидает согласования сметы
+  READY_FOR_PICKUP  // Готов к выдаче клиенту
+  CLOSED            // Закрыт и оплачен
+}
+
+// Типы постов обслуживания
+enum BayType {
+  REPAIR // Слесарный / диагностический бокс
+  WASH   // Пост автомойки
+}
+
+// Типы фоновых автоматизаций
+enum AutomationRuleType {
+  APPOINTMENT_REMINDER // SMS-напоминание о визите за 24ч
+  INVOICE_REMINDER     // Напоминание о неоплаченном счете
+  PARTS_REORDER        // Формирование черновика дозаказа деталей
+}
+
+// 1. Клиенты автосервиса
+model Customer {
+  id           String        @id @default(uuid()) @db.Uuid
+  fullName     String        @map("full_name")
+  phone        String        @unique
+  createdAt    DateTime      @default(now()) @map("created_at")
+
+  vehicles     Vehicle[]
+  appointments Appointment[]
+
+  @@map("customers")
+}
+
+// 2. Автомобили клиентов
+model Vehicle {
+  id           String        @id @default(uuid()) @db.Uuid
+  customerId   String        @map("customer_id") @db.Uuid
+  makeModel    String        @map("make_model")
+  year         Int
+  licensePlate String        @unique @map("license_plate")
+  mileage      Int
+
+  customer     Customer      @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  appointments Appointment[]
+
+  @@map("vehicles")
+}
+
+// 3. Автомеханики и мастера
+model Technician {
+  id           String        @id @default(uuid()) @db.Uuid
+  fullName     String        @map("full_name")
+  specialty    String
+  isActive     Boolean       @default(true) @map("is_active")
+
+  appointments Appointment[]
+  schedules    Schedule[]
+
+  @@map("technicians")
+}
+
+// График смен мастеров (для фильтрации доступных сотрудников на дату)
+model Schedule {
+  id           String     @id @default(uuid()) @db.Uuid
+  technicianId String     @map("technician_id") @db.Uuid
+  workDate     DateTime   @map("work_date") @db.Date
+  shiftStart   String     @map("shift_start") // Например: "09:00"
+  shiftEnd     String     @map("shift_end")   // Например: "21:00"
+
+  technician   Technician @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+
+  @@unique([technicianId, workDate])
+  @@map("schedules")
+}
+
+// 4. Ремонтные боксы и посты мойки
+model Bay {
+  id           String        @id @default(uuid()) @db.Uuid
+  name         String        @unique
+  bayType      BayType       @default(REPAIR) @map("bay_type")
+  isOccupied   Boolean       @default(false) @map("is_occupied")
+
+  appointments Appointment[]
+
+  @@map("bays")
+}
+
+// 5. Каталог услуг и нормо-часов
+model Service {
+  id                 String        @id @default(uuid()) @db.Uuid
+  name               String
+  defaultDurationMin Int           @map("default_duration_min")
+  laborPrice         Decimal       @map("labor_price") @db.Decimal(10, 2)
+
+  appointments       Appointment[]
+
+  @@map("services")
+}
+
+// 6. Предварительные записи в календаре
+model Appointment {
+  id                String            @id @default(uuid()) @db.Uuid
+  customerId        String            @map("customer_id") @db.Uuid
+  vehicleId         String            @map("vehicle_id") @db.Uuid
+  technicianId      String            @map("technician_id") @db.Uuid
+  bayId             String            @map("bay_id") @db.Uuid
+  serviceId         String            @map("service_id") @db.Uuid
+
+  status            AppointmentStatus @default(CONFIRMED)
+  startTime         DateTime          @map("start_time")
+  endTime           DateTime          @map("end_time")
+  customerNotes     String?           @map("customer_notes") @db.Text
+  estimateApproved  Boolean           @default(false) @map("estimate_approved")
+  smsReminderSent   Boolean           @default(false) @map("sms_reminder_sent")
+
+  customer          Customer          @relation(fields: [customerId], references: [id])
+  vehicle           Vehicle           @relation(fields: [vehicleId], references: [id])
+  technician        Technician        @relation(fields: [technicianId], references: [id])
+  bay               Bay               @relation(fields: [bayId], references: [id])
+  service           Service           @relation(fields: [serviceId], references: [id])
+
+  workOrder         WorkOrder?
+
+  @@index([bayId, startTime, endTime])
+  @@index([technicianId, startTime])
+  @@map("appointments")
+}
+
+// 7. Заказ-наряды на ремонт (#WO)
+model WorkOrder {
+  id            String          @id @default(uuid()) @db.Uuid
+  orderNumber   String          @unique @map("order_number") // Например: "WO-1042"
+  appointmentId String          @unique @map("appointment_id") @db.Uuid
+  status        WorkOrderStatus @default(OPEN)
+
+  laborTotal    Decimal         @default(0) @map("labor_total") @db.Decimal(10, 2)
+  partsTotal    Decimal         @default(0) @map("parts_total") @db.Decimal(10, 2)
+  grossProfit   Decimal         @default(0) @map("gross_profit") @db.Decimal(10, 2)
+  closedAt      DateTime?       @map("closed_at")
+
+  appointment   Appointment     @relation(fields: [appointmentId], references: [id])
+  parts         WorkOrderPart[]
+  invoice       Invoice?
+
+  @@map("work_orders")
+}
+
+// 8. Складской учет запчастей
+model SparePart {
+  id                String          @id @default(uuid()) @db.Uuid
+  sku               String          @unique // Артикул: "OF-204", "BP-118"
+  name              String
+  stockQuantity     Int             @default(0) @map("stock_quantity")
+  minStockThreshold Int             @default(5) @map("min_stock_threshold")
+  unitPrice         Decimal         @map("unit_price") @db.Decimal(10, 2)
+  costPrice         Decimal         @map("cost_price") @db.Decimal(10, 2)
+
+  workOrderParts    WorkOrderPart[]
+
+  @@map("spare_parts")
+}
+
+// 9. Связующая таблица деталей, списанных в заказ-наряд
+model WorkOrderPart {
+  id          String    @id @default(uuid()) @db.Uuid
+  workOrderId String    @map("work_order_id") @db.Uuid
+  partId      String    @map("part_id") @db.Uuid
+  quantity    Int
+  priceAtSale Decimal   @map("price_at_sale") @db.Decimal(10, 2)
+
+  workOrder   WorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  part        SparePart @relation(fields: [partId], references: [id])
+
+  @@unique([workOrderId, partId])
+  @@map("work_order_parts")
+}
+
+// 10. Финансовые счета и контроль оплат
+model Invoice {
+  id          String    @id @default(uuid()) @db.Uuid
+  workOrderId String    @unique @map("work_order_id") @db.Uuid
+  amount      Decimal   @db.Decimal(10, 2)
+  isPaid      Boolean   @default(false) @map("is_paid")
+  issuedAt    DateTime  @default(now()) @map("issued_at")
+
+  workOrder   WorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+
+  @@map("invoices")
+}
+
+// 11. Правила и счетчики фоновых автоматизаций
+model Automation {
+  id          String             @id @default(uuid()) @db.Uuid
+  ruleType    AutomationRuleType @unique @map("rule_type")
+  isActive    Boolean            @default(true) @map("is_active")
+  queuedCount Int                @default(0) @map("queued_count")
+
+  @@map("automations")
+}
