@@ -19,6 +19,16 @@ export const AppointmentStatus = {
 export type AppointmentStatus = (typeof AppointmentStatus)[keyof typeof AppointmentStatus]
 
 
+export const UserRole = {
+  ADMIN: 'ADMIN',
+  ADVISOR: 'ADVISOR',
+  MECHANIC: 'MECHANIC',
+  CLIENT: 'CLIENT'
+} as const
+
+export type UserRole = (typeof UserRole)[keyof typeof UserRole]
+
+
 export const WorkOrderStatus = {
   OPEN: 'OPEN',
   AWAITING_APPROVAL: 'AWAITING_APPROVAL',

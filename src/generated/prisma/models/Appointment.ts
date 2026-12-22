@@ -705,10 +705,6 @@ export type EnumAppointmentStatusFieldUpdateOperationsInput = {
   set?: $Enums.AppointmentStatus
 }
 
-export type NullableStringFieldUpdateOperationsInput = {
-  set?: string | null
-}
-
 export type AppointmentCreateNestedOneWithoutWorkOrderInput = {
   create?: Prisma.XOR<Prisma.AppointmentCreateWithoutWorkOrderInput, Prisma.AppointmentUncheckedCreateWithoutWorkOrderInput>
   connectOrCreate?: Prisma.AppointmentCreateOrConnectWithoutWorkOrderInput

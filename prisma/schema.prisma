@@ -68,6 +68,7 @@ model Customer {
 
   vehicles     Vehicle[]
   appointments Appointment[]
+  user         User? 
 
   @@map("customers")
 }
