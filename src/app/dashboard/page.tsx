@@ -106,6 +106,7 @@ export default async function DashboardPage({
         unpaidInvoicesCount,
         automations,
         activeTechCount,
+        pendingSmsCount,
     ] = await Promise.all([
         prisma.bay.findMany({ orderBy: { name: "asc" } }),
         prisma.appointment.findMany({
@@ -123,6 +124,9 @@ export default async function DashboardPage({
         prisma.invoice.count({ where: { isPaid: false } }),
         prisma.automation.findMany(),
         prisma.technician.count({ where: { isActive: true } }),
+        prisma.appointment.count({
+            where: { status: "CONFIRMED", smsReminderSent: false },
+        }),
     ]);
 
     // Фильтрация заказ-нарядов по выбранному периоду
@@ -201,13 +205,13 @@ export default async function DashboardPage({
         }
     }
 
+
     const chartData = Array.from(dailyMap.values());
 
     // Счетчики автоматизаций
-    const smsQueueCount =
-        automations.find((a) => a.ruleType === "APPOINTMENT_REMINDER")?.queuedCount ?? 0;
-    const reorderDraftsCount =
-        automations.find((a) => a.ruleType === "PARTS_REORDER")?.queuedCount ?? lowStockParts.length;
+    const smsQueueCount = pendingSmsCount;
+    const reorderDraftsCount = lowStockParts.length;
+
 
     const initials = session.fullName
         .split(" ")
@@ -359,8 +363,8 @@ export default async function DashboardPage({
                                                 <span
                                                     key={bay.id}
                                                     className={`px-2 py-0.5 rounded text-[10px] border ${busy
-                                                            ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
-                                                            : "bg-[#0B0E11] border-[#1E2530] text-zinc-500"
+                                                        ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
+                                                        : "bg-[#0B0E11] border-[#1E2530] text-zinc-500"
                                                         }`}
                                                 >
                                                     {bay.name}
