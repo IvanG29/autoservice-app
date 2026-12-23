@@ -26,7 +26,38 @@ export default async function AutomationsPage() {
     if (!session) redirect("/login");
     if (session.role === "CLIENT") redirect("/portal");
 
-    const automations = await prisma.automation.findMany({ orderBy: { ruleType: "asc" } });
+    let automations = await prisma.automation.findMany({ orderBy: { ruleType: "asc" } });
+
+    // Если правил в базе еще нет — создаем 3 базовых правила автоматизации
+    if (automations.length === 0) {
+        await prisma.automation.createMany({
+            data: [
+                { ruleType: "APPOINTMENT_REMINDER", isActive: true, queuedCount: 0 },
+                { ruleType: "INVOICE_REMINDER", isActive: true, queuedCount: 0 },
+                { ruleType: "PARTS_REORDER", isActive: true, queuedCount: 0 },
+            ],
+        });
+        automations = await prisma.automation.findMany({ orderBy: { ruleType: "asc" } });
+    }
+
+    // Подсчитываем реальную очередь на основе данных в базе
+    const [pendingSmsCount, unpaidInvoicesCount, allParts] = await Promise.all([
+        prisma.appointment.count({
+            where: { status: "CONFIRMED", smsReminderSent: false },
+        }),
+        prisma.invoice.count({
+            where: { isPaid: false },
+        }),
+        prisma.sparePart.findMany(),
+    ]);
+
+    const lowStockCount = allParts.filter((p) => p.stockQuantity <= p.minStockThreshold).length;
+
+    const liveQueueMap: Record<string, number> = {
+        APPOINTMENT_REMINDER: pendingSmsCount,
+        INVOICE_REMINDER: unpaidInvoicesCount,
+        PARTS_REORDER: lowStockCount,
+    };
 
     return (
         <div className="min-h-full flex flex-col">
@@ -48,63 +79,58 @@ export default async function AutomationsPage() {
                     </p>
                 </div>
 
-                {automations.length > 0 ? (
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                        {automations.map((auto) => {
-                            const info = ruleMeta[auto.ruleType] ?? {
-                                title: auto.ruleType,
-                                description: "Системное правило автоматизации",
-                            };
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                    {automations.map((auto) => {
+                        const info = ruleMeta[auto.ruleType] ?? {
+                            title: auto.ruleType,
+                            description: "Системное правило автоматизации",
+                        };
+                        const queueCount = liveQueueMap[auto.ruleType] ?? auto.queuedCount;
 
-                            return (
-                                <div
-                                    key={auto.id}
-                                    className="bg-[#11161D] border border-[#1E2530] rounded-xl p-5 flex flex-col justify-between space-y-5"
-                                >
-                                    <div className="space-y-2">
-                                        <div className="flex items-center justify-between">
-                                            <span
-                                                className={`px-2.5 py-0.5 rounded-full text-xs font-medium ${auto.isActive
-                                                        ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-                                                        : "bg-zinc-800 text-zinc-400 border border-zinc-700"
-                                                    }`}
-                                            >
-                                                {auto.isActive ? "Активно" : "Отключено"}
-                                            </span>
-                                            <span className="font-mono text-xs text-zinc-400">
-                                                В очереди: <strong className="text-zinc-100">{auto.queuedCount}</strong>
-                                            </span>
-                                        </div>
-
-                                        <h2 className="text-base font-semibold text-zinc-100 pt-1">{info.title}</h2>
-                                        <p className="text-xs text-zinc-400 leading-relaxed">{info.description}</p>
-                                    </div>
-
-                                    <form
-                                        action={async () => {
-                                            "use server";
-                                            await toggleAutomationAction(auto.id, auto.isActive);
-                                        }}
-                                    >
-                                        <button
-                                            type="submit"
-                                            className={`w-full py-2 rounded-lg text-xs font-semibold transition ${auto.isActive
-                                                    ? "bg-[#161C24] hover:bg-[#1D2530] border border-[#1E2530] text-zinc-200"
-                                                    : "bg-emerald-500 hover:bg-emerald-400 text-[#0B0E11]"
+                        return (
+                            <div
+                                key={auto.id}
+                                className="bg-[#11161D] border border-[#1E2530] rounded-xl p-5 flex flex-col justify-between space-y-5"
+                            >
+                                <div className="space-y-2.5">
+                                    <div className="flex items-center justify-between">
+                                        <span
+                                            className={`px-2.5 py-0.5 rounded-full text-xs font-medium ${auto.isActive
+                                                    ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
+                                                    : "bg-zinc-800 text-zinc-400 border border-zinc-700"
                                                 }`}
                                         >
-                                            {auto.isActive ? "Приостановить правило" : "Включить правило"}
-                                        </button>
-                                    </form>
+                                            {auto.isActive ? "Активно" : "Отключено"}
+                                        </span>
+                                        <span className="font-mono text-xs text-zinc-400">
+                                            В очереди: <strong className="text-zinc-100">{queueCount}</strong>
+                                        </span>
+                                    </div>
+
+                                    <h2 className="text-base font-semibold text-zinc-100 pt-1">{info.title}</h2>
+                                    <p className="text-xs text-zinc-400 leading-relaxed">{info.description}</p>
                                 </div>
-                            );
-                        })}
-                    </div>
-                ) : (
-                    <div className="bg-[#11161D] border border-[#1E2530] rounded-xl py-14 text-center text-xs text-zinc-500">
-                        Правила автоматизации не настроены.
-                    </div>
-                )}
+
+                                <form
+                                    action={async () => {
+                                        "use server";
+                                        await toggleAutomationAction(auto.id, auto.isActive);
+                                    }}
+                                >
+                                    <button
+                                        type="submit"
+                                        className={`w-full py-2 rounded-lg text-xs font-semibold transition ${auto.isActive
+                                                ? "bg-[#161C24] hover:bg-[#1D2530] border border-[#1E2530] text-zinc-200"
+                                                : "bg-emerald-500 hover:bg-emerald-400 text-[#0B0E11]"
+                                            }`}
+                                    >
+                                        {auto.isActive ? "Приостановить правило" : "Включить правило"}
+                                    </button>
+                                </form>
+                            </div>
+                        );
+                    })}
+                </div>
             </div>
         </div>
     );
