@@ -187,10 +187,9 @@ export function AppointmentsCalendar({ appointments, bays, technicians, services
                         Автосервис «СТО-КОНТРОЛЬ» <span className="mx-1.5 text-zinc-600">/</span>{" "}
                         <span className="text-zinc-200 font-medium">Записи</span>
                     </div>
-                    <span className="px-2.5 py-1 rounded-md bg-[#11161D] border border-[#1E2530] text-zinc-300">
-                        Демо-данные
-                    </span>
+                    <span className="text-zinc-500">Декабрь 2026</span>
                 </header>
+
 
                 <div className="p-6 space-y-4 flex-1 flex flex-col">
                     {/* Заголовок и кнопка + Новая запись */}

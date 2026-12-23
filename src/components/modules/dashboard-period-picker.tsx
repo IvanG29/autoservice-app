@@ -2,6 +2,7 @@
 
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState, useRef, useEffect } from "react";
+import { Calendar, ChevronDown, Check } from "lucide-react";
 
 export type DashboardPeriod = "today" | "week" | "month" | "prev_month" | "all";
 
@@ -48,9 +49,12 @@ export function DashboardPeriodPicker({ currentPeriod, currentLabel }: Props) {
                 onClick={() => setOpen((prev) => !prev)}
                 className="px-3 py-1.5 rounded-lg bg-[#11161D] hover:bg-[#161C24] border border-[#1E2530] hover:border-zinc-700 text-xs text-zinc-200 flex items-center gap-2 transition"
             >
-                <span>📅</span>
+                <Calendar className="w-3.5 h-3.5 text-zinc-400" strokeWidth={1.9} />
                 <span>{currentLabel}</span>
-                <span className="text-zinc-500 text-[10px]">▾</span>
+                <ChevronDown
+                    className={`w-3.5 h-3.5 text-zinc-500 transition-transform duration-200 ${open ? "rotate-180" : ""
+                        }`}
+                />
             </button>
 
             {open && (
@@ -71,7 +75,7 @@ export function DashboardPeriodPicker({ currentPeriod, currentLabel }: Props) {
                                     <div>{opt.title}</div>
                                     <div className="text-[10px] text-zinc-500 font-normal">{opt.hint}</div>
                                 </div>
-                                {isSelected && <span>✓</span>}
+                                {isSelected && <Check className="w-3.5 h-3.5 text-emerald-400" />}
                             </button>
                         );
                     })}
