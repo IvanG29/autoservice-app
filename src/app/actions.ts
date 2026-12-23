@@ -3,9 +3,20 @@
 import { hashPassword } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
+import { getSession } from "@/lib/auth";
+
+
+async function assertNotDemoUser() {
+  const session = await getSession();
+  if (!session) throw new Error("Необходима авторизация");
+  if (session.phone === "+7 (999) 000-00-99") {
+    throw new Error("В демо-режиме изменение данных отключено. Войдите под учетной записью администратора.");
+  }
+}
 
 // 1. Создание новой записи в календарь с проверкой занятости бокса
 export async function createAppointmentAction(formData: FormData) {
+    await assertNotDemoUser();
     const fullName = String(formData.get("fullName") || "").trim();
     const phone = String(formData.get("phone") || "").trim();
     const makeModel = String(formData.get("makeModel") || "").trim();
